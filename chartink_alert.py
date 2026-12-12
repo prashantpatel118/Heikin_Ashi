@@ -22,17 +22,26 @@ def weekly_ha(df):
         {"Open": "first", "High": "max", "Low": "min", "Close": "last"}).dropna()
     if len(w) < 10:
         return None
-    ha_close = (w.Open + w.High + w.Low + w.Close) / 4
-    ha_open = [(w.Open.iloc[0] + w.Close.iloc[0]) / 2]
+    hc = ((w.Open + w.High + w.Low + w.Close) / 4).tolist()
+    ho = [(w.Open.iloc[0] + w.Close.iloc[0]) / 2]
     for i in range(1, len(w)):
-        ha_open.append((ha_open[-1] + ha_close.iloc[i - 1]) / 2)
-    prev_green = ha_close.iloc[-2] > ha_open[-2]
-    cur_green = ha_close.iloc[-1] > ha_open[-1]
-    return prev_green, cur_green, w.Close.iloc[-1]
+        ho.append((ho[-1] + hc[i - 1]) / 2)
+    return {
+        "prev_date": w.index[-2], "cur_date": w.index[-1],
+        "prev": (ho[-2], hc[-2]), "cur": (ho[-1], hc[-1]),
+        "close": w.Close.iloc[-1], "last_day": df.index[-1],
+    }
 
 def week_is_final():
     now = datetime.now(ZoneInfo("Asia/Kolkata"))
     return now.weekday() >= 5 or (now.weekday() == 4 and now.hour >= 16)
+
+def line(s, r, prev_word, cur_word):
+    po, pc = r["prev"]
+    co, cc = r["cur"]
+    return (f"{s}  Close {r['close']:.2f}\n"
+            f"   prev wk {r['prev_date']:%d-%b} {prev_word} (HA O {po:.1f} / C {pc:.1f})\n"
+            f"   this wk {r['cur_date']:%d-%b} {cur_word} (HA O {co:.1f} / C {cc:.1f})")
 
 def main():
     symbols = read_list("my_stocks.txt")
@@ -45,33 +54,33 @@ def main():
         tg(f"HA alert failed: {e}")
         sys.exit(1)
 
-    buys, exits, missing = [], [], []
+    buys, exits, missing, last_days = [], [], [], []
     for s, t in zip(symbols, tickers):
         try:
-            res = weekly_ha(data[t].dropna(subset=["Close"]))
+            r = weekly_ha(data[t].dropna(subset=["Close"]))
         except Exception:
-            res = None
-        if res is None:
+            r = None
+        if r is None:
             missing.append(s)
             continue
-        prev_green, cur_green, close = res
-        if not prev_green and cur_green:
-            buys.append(f"{s}  Close {close:.2f}")
-        elif prev_green and not cur_green:
+        last_days.append(r["last_day"])
+        prev_green = r["prev"][1] > r["prev"][0]
+        cur_green = r["cur"][1] > r["cur"][0]
+        if (not prev_green) and cur_green:
+            buys.append(line(s, r, "RED", "GREEN"))
+        elif prev_green and (not cur_green):
             if not holdings or s in holdings:
-                exits.append(f"{s}  Close {close:.2f}")
+                exits.append(line(s, r, "GREEN", "RED"))
 
     tag = "CONFIRMED (week closed)" if week_is_final() else "PROVISIONAL (week still open)"
-    if not buys and not exits:
-        msg = f"Weekly HA signals {tag}: no new BUY or EXIT signals."
-    else:
-        msg = f"Weekly HA signals {tag}\n"
-        if buys:
-            msg += f"\nBUY (red to green): {len(buys)}\n" + "\n".join(buys) + "\n"
-        if exits:
-            msg += f"\nEXIT (green to red): {len(exits)}\n" + "\n".join(exits) + "\n"
+    newest = max(last_days).strftime("%d-%b-%Y") if last_days else "n/a"
+    msg = f"Weekly HA signals - {tag}\nLatest price data: {newest}\n"
+    msg += f"\n=== BUY: red -> green ({len(buys)}) ===\n"
+    msg += "\n".join(buys) if buys else "none"
+    msg += f"\n\n=== EXIT: green -> red ({len(exits)}) ===\n"
+    msg += "\n".join(exits) if exits else "none"
     if missing:
-        msg += f"\nNo data for: {', '.join(missing)}"
+        msg += f"\n\nNo data for: {', '.join(missing)}"
     tg(msg)
 
 if __name__ == "__main__":
