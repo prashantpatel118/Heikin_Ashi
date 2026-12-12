@@ -14,6 +14,5 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python chartink_alert.py
         env:
-          SCAN_CLAUSE: ${{ secrets.SCAN_CLAUSE }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
