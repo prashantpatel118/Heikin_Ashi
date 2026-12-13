@@ -1,18 +1,34 @@
 name: chartink-alert
+
 on:
   schedule:
-    - cron: "30 3 * * 6"   # Saturday 9:00 AM IST
-  workflow_dispatch:           # lets you run it manually to test
+    - cron: "30 3 * * 6"   # Saturday 9:00 AM IST (03:30 UTC)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
 jobs:
   run:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+
       - run: pip install -r requirements.txt
+
       - run: python chartink_alert.py
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
+
+      - name: Save weekly history
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ha_history.csv
+          git diff --cached --quiet || git commit -m "Update weekly HA history"
+          git push
