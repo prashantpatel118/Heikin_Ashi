@@ -1,0 +1,5 @@
+# for the GitHub Actions daily alert only (no Flask / Postgres needed)
+pandas
+numpy
+yfinance
+requests

@@ -1,0 +1,36 @@
+I want to build and extend a daily 20 EMA breakout strategy for Indian equities (NSE, long only, delivery trades), with a backtester, a trade-viewer web app and a live Telegram alert. The backtester and the live alert must use ONE shared signal module and the same default settings, and give identical signals. Plan first, show me the plan, then build.
+
+STRATEGY RULES (daily candles)
+- Universe: NSE symbols from my_stocks.txt (about 100), one position per stock at a time.
+- Entry: the close crosses above the 20 EMA (close[t] > EMA[t] and close[t-1] <= EMA[t-1]) AND the crossing candle is GREEN. Green = Heikin Ashi (default) or regular candle closing above its open; a doji is neither green nor red. The order is filled at the NEXT day's open (selectable: same-day close, labelled optimistic).
+- Stop-loss: 2.5% below the entry price (before slippage), rounded down to the 0.05 tick. Checked every day from the entry day (an entry at the open can be stopped out the same day). If the low touches the stop, fill at min(stop, open), so a gap fills at the open. Make the distance configurable (percent or ATR multiple, or off).
+- Exit: the 3rd consecutive red candle forms (Heikin Ashi by default, regular selectable), exit at the next day's open. It fires once, on the day the 3rd red forms, not on the 4th or 5th. Whichever comes first, stop or red candles, ends the trade.
+- After any exit, a new buy needs a fresh cross-up on a green candle. If an exit and a fresh cross fall on the same day, exit and ignore the buy (toggle).
+- Optional filters, all off by default: volume above 1.5x its 20-day average, RSI(14) above 50, close above a longer EMA, backtest date range.
+- Sizing: fixed rupee amount per trade (default 50,000) or fixed quantity. No capital limit unless I ask for one (say so in the UI).
+- Spell out every ambiguity in the UI and README with the choice taken: which bar triggers and which fills, gaps, doji, signal on the last bar of data (pending, not counted), open trades at the end (marked to market, kept out of closed-trade metrics), holidays, circuit-limit days, splits and bonuses, symbols that fail to download, too little history, a rupee amount too small for one share.
+
+DATA
+- Daily OHLCV with adjusted prices from Yahoo Finance (SYMBOL.NS), stored in Postgres (symbols, candles, runs, trades). Incremental update; a revised adjusted price (split, bonus, dividend) triggers a full re-download of that stock. Drop today's unfinished candle while NSE is open. Failed symbols are listed in the app, not skipped silently. It must run on Windows with a plain Postgres install (no Docker needed).
+
+COSTS (verify current rates from official sources at build time, keep them in one config file)
+- Slippage: percent of price per side (default 0.1%) plus fixed paise; buys round up, sells round down to the 0.05 tick.
+- Delivery cost stack: brokerage (configurable), STT, NSE exchange charge, SEBI fee, investor protection fund, stamp duty (buy side), depository charges per sale, GST. Show gross, slippage, each charge and net so the card adds up exactly.
+
+METRICS
+Trades, win rate, net and gross P&L, profit factor, payoff ratio, expectancy, max drawdown (rupees and percent), average holding days, best/worst trade, time in market, number stopped out. Per-stock table and equity curve. Comparison tables: Heikin Ashi vs regular and next-open vs same-close; and no stop vs 1.5 / 2.5 / 4 / 6 / 8% stops.
+
+WEB APP (Flask; modern, responsive, dark theme with a light toggle; loading, empty and error states)
+- Filter bar: candle type, fill price, symbol, outcome (win, loss, open, whipsaw), exit reason (red candles, stop-loss, open), which cross (1st, 2nd...), entry date range, holding days.
+- KPI row: trades, win rate, net P&L, gross P&L, profit factor, selected-trade P&L (all follow the filters).
+- Scrollable trade list with up/down arrow navigation and a bar showing each trade's result.
+- Chart for the selected trade: daily candles (Heikin Ashi / regular toggle), the 20 EMA, markers for the cross, the buy, the exit-trigger red candles (R1 to R3, outlined), the sell or stop, and a dashed stop line.
+- Metadata bar, cost card, and a "how this trade happened" explanation. Settings drawer for every parameter, Compare tab, Rules tab. Cache results per (settings, data version).
+
+TELEGRAM ALERT (GitHub Actions, once a day after the close)
+- Imports the same signal module and defaults. Sends BUY (green cross, with a reference stop price), SELL (3 reds), stocks that crossed on a red candle and were skipped, and "STOP-LOSS touched today" for stocks I hold (holdings.txt lines "SYMBOL,entry_price"). Tell me plainly that the alert runs after the close, so a reported stop was already hit and I need a real stop order with my broker.
+
+TESTING
+Unit tests for the EMA, cross and green-candle rules, Heikin Ashi, the Nth-red rule (no repeat), both fill modes, intrabar and gap-down stops (including a stop on the entry day), tick rounding, the full cost stack (one trade checked by hand), drawdown, open and pending trades, data updates (incremental, split, failures), caching, the API, the alert (including the stop section) and parity between the backtester and the alert. Include a script that prints one trade with every number so I can verify it against a chart. Test against a real Postgres, and say honestly what could not be tested (real Yahoo data, a real browser).
+
+Ask me any question that must be answered before building.

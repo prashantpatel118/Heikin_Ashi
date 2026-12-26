@@ -1,0 +1,26 @@
+# Copy to .github/workflows/weekly.yml in your alert repo (and delete or disable the old daily workflow).
+# Runs every Saturday at 9:00 AM IST (03:30 UTC), after Friday's weekly candle is complete.
+name: weekly-signals
+
+on:
+  schedule:
+    - cron: "30 3 * * 6"
+  workflow_dispatch:        # "Run workflow" button for a manual test (sends even if the candle is old)
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - run: pip install -r requirements-alert.txt
+
+      - run: python weekly_alert.py
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}

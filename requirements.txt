@@ -1,4 +1,6 @@
-yfinance
-pandas
-numpy
-requests
+flask>=3.0
+psycopg2-binary>=2.9
+pandas>=2.1
+numpy>=1.26
+yfinance>=0.2.40
+requests>=2.31

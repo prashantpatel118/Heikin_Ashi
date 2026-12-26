@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EMA breakout audit</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="mark" aria-hidden="true"></span>
+    <h1>20 EMA breakout audit</h1>
+  </div>
+  <div class="top-actions">
+    <span id="dataChip" class="chip" title="Latest candle in the database">Loading data…</span>
+    <button id="btnUpdate" class="btn ghost" type="button">Update data</button>
+    <button id="btnSettings" class="btn ghost" type="button" aria-haspopup="dialog">Settings</button>
+    <button id="btnRun" class="btn primary" type="button">Run backtest</button>
+    <button id="btnTheme" class="btn icon" type="button" aria-label="Switch to light theme" title="Switch theme">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M21 14.5A8.5 8.5 0 0 1 9.5 3 9 9 0 1 0 21 14.5z" fill="currentColor"/></svg>
+    </button>
+  </div>
+</header>
+
+<div id="banner" class="banner" role="alert" hidden></div>
+
+<section class="filters" aria-label="Filters">
+  <label>Time frame
+    <select id="fTimeframe"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select>
+  </label>
+  <label>Candle type
+    <select id="fCandle"><option value="HA">Heikin Ashi</option><option value="regular">Regular</option></select>
+  </label>
+  <label>Fill price
+    <select id="fFill"><option value="next_open">Next day's open</option><option value="same_close">Same day's close</option></select>
+  </label>
+  <label>Symbol
+    <select id="fSymbol"><option value="">All symbols</option></select>
+  </label>
+  <label>Outcome
+    <select id="fOutcome">
+      <option value="">All</option><option value="win">Winners</option><option value="loss">Losers</option>
+      <option value="open">Still open</option><option value="whipsaw">Whipsaws</option>
+    </select>
+  </label>
+  <label>Exit reason
+    <select id="fReason">
+      <option value="">All</option><option value="red_streak">Red candles</option>
+      <option value="red_streak_profit">Red candles (waited while in profit)</option><option value="below_ema">Below the EMA (waited while in profit)</option>
+      <option value="stop_loss">Stop-loss</option><option value="open">Still open</option>
+    </select>
+  </label>
+  <label>Which cross
+    <select id="fCross">
+      <option value="">Any</option><option value="1">1st</option><option value="2">2nd</option>
+      <option value="3">3rd</option><option value="4">4th or later</option>
+    </select>
+  </label>
+  <label>Entered from <input id="fFrom" type="date"></label>
+  <label>Entered to <input id="fTo" type="date"></label>
+  <label>Held (days)
+    <span class="pair"><input id="fMinDays" type="number" min="0" placeholder="min" inputmode="numeric"><input id="fMaxDays" type="number" min="0" placeholder="max" inputmode="numeric"></span>
+  </label>
+  <button id="btnClear" class="btn ghost small" type="button">Clear filters</button>
+</section>
+
+<section id="kpis" class="kpis" aria-label="Key figures">
+  <div><span class="k-label">Trades</span><span class="k-value" id="kTrades">–</span><span class="k-sub" id="kTradesSub"></span></div>
+  <div><span class="k-label">Win rate</span><span class="k-value" id="kWin">–</span><span class="k-sub" id="kWinSub"></span></div>
+  <div><span class="k-label">Total profit on trades</span><span class="k-value" id="kProfit">–</span><span class="k-sub" id="kProfitSub"></span></div>
+  <div><span class="k-label">Total loss on trades</span><span class="k-value" id="kLoss">–</span><span class="k-sub" id="kLossSub"></span></div>
+  <div><span class="k-label">Net P&amp;L</span><span class="k-value" id="kNet">–</span><span class="k-sub" id="kNetSub"></span></div>
+  <div><span class="k-label">Gross P&amp;L</span><span class="k-value" id="kGross">–</span><span class="k-sub" id="kGrossSub"></span></div>
+  <div><span class="k-label">XIRR</span><span class="k-value" id="kXirr">–</span><span class="k-sub" id="kXirrSub"></span></div>
+  <div><span class="k-label">Profit factor</span><span class="k-value" id="kPF">–</span><span class="k-sub" id="kPFSub"></span></div>
+  <div class="selected"><span class="k-label">Selected trade</span><span class="k-value" id="kSel">–</span><span class="k-sub" id="kSelSub"></span></div>
+</section>
+
+<nav class="tabs" role="tablist" aria-label="Views">
+  <button role="tab" id="tab-trades" aria-selected="true" aria-controls="panel-trades" data-tab="trades">Trades</button>
+  <button role="tab" id="tab-equity" aria-selected="false" aria-controls="panel-equity" data-tab="equity" tabindex="-1">Equity and stocks</button>
+  <button role="tab" id="tab-xirr" aria-selected="false" aria-controls="panel-xirr" data-tab="xirr" tabindex="-1">XIRR and profit and loss</button>
+  <button role="tab" id="tab-compare" aria-selected="false" aria-controls="panel-compare" data-tab="compare" tabindex="-1">Compare strategies</button>
+  <button role="tab" id="tab-rules" aria-selected="false" aria-controls="panel-rules" data-tab="rules" tabindex="-1">Rules and assumptions</button>
+  <span class="tabs-spacer"></span>
+  <button id="btnNotTested" class="linkish" type="button" hidden></button>
+  <button id="btnPending" class="linkish" type="button" hidden></button>
+</nav>
+
+<main>
+  <section id="panel-trades" role="tabpanel" aria-labelledby="tab-trades" class="panel trades-layout">
+    <aside class="list-col">
+      <div class="list-head"><span id="listCount">–</span><span class="hint">Use ↑ ↓ to move</span></div>
+      <ul id="tradeList" class="trade-list" tabindex="0" role="listbox" aria-label="Simulated trades"></ul>
+    </aside>
+    <div class="detail-col">
+      <div id="meta" class="meta" aria-live="polite"></div>
+      <div class="chart-wrap">
+        <div class="chart-bar">
+          <div class="seg" role="group" aria-label="Candle view">
+            <button type="button" id="segHA" data-mode="ha">Heikin Ashi</button>
+            <button type="button" id="segReg" data-mode="regular">Regular</button>
+          </div>
+          <span id="chartCaption" class="hint"></span>
+        </div>
+        <div id="chart" class="chart" role="img" aria-label="Candlestick chart of the selected trade"></div>
+        <div id="chartState" class="chart-state" hidden></div>
+      </div>
+      <div class="below-chart">
+        <div id="cost" class="cost"></div>
+        <div id="why" class="why"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="panel-equity" role="tabpanel" aria-labelledby="tab-equity" class="panel" hidden>
+    <div class="equity-grid">
+      <div>
+        <h2>Equity curve</h2>
+        <p class="hint">Closed trades only, in order of exit date. Starts from the capital in Settings.</p>
+        <div id="equityChart" class="chart short"></div>
+        <dl id="extraStats" class="stats"></dl>
+      </div>
+      <div>
+        <h2>By stock</h2>
+        <div class="table-scroll"><table id="symTable" class="grid"><thead>
+          <tr><th data-sort="symbol">Stock</th><th data-sort="trades" class="num">Trades</th><th data-sort="win_rate" class="num">Win rate</th><th data-sort="net_pnl" class="num">Net P&amp;L</th></tr>
+        </thead><tbody></tbody></table></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="panel-xirr" role="tabpanel" aria-labelledby="tab-xirr" class="panel" hidden>
+    <h2>XIRR and profit and loss</h2>
+    <p class="hint">Every trade in this backtest. The filter bar does not apply on this tab (the figures at the top of the page do follow it).</p>
+    <div id="xirrHeadline" class="xirr-head"></div>
+    <p id="xirrNote" class="hint"></p>
+    <h3>Profit and loss</h3>
+    <div class="table-scroll"><table id="plTable" class="grid"><thead><tr><th></th><th class="num">Before costs (gross)</th><th class="num">After costs (net)</th></tr></thead><tbody></tbody></table></div>
+    <p id="plNote" class="hint"></p>
+    <div class="equity-grid">
+      <div>
+        <h3>Money in the market over time</h3>
+        <div id="xirrChart" class="chart short"></div>
+      </div>
+      <div>
+        <h3>By year</h3>
+        <div class="table-scroll"><table id="xirrYears" class="grid"><thead><tr><th>Year</th><th class="num">Trades closed</th><th class="num">Net P&amp;L</th><th class="num">Avg money in market</th><th class="num">Return on it</th></tr></thead><tbody></tbody></table></div>
+      </div>
+    </div>
+    <dl id="xirrStats" class="stats"></dl>
+  </section>
+
+  <section id="panel-compare" role="tabpanel" aria-labelledby="tab-compare" class="panel" hidden>
+    <h2>Candle type and fill price, side by side</h2>
+    <p class="hint">Every other setting is taken from Settings. The row in use right now is marked.</p>
+    <div id="compareBody" class="table-scroll"></div>
+    <h2 style="margin-top:26px">Stop-loss distance</h2>
+    <p class="hint">Same strategy with no stop and with different percent stops. Daily bars can gap through a stop, so the fill is often worse than the stop price.</p>
+    <div id="compareStops" class="table-scroll"></div>
+    <h2 style="margin-top:26px">Sell rule</h2>
+    <p class="hint">The original sell (always at the 3rd red candle) against the profit-aware sell and some variations. Every other setting is taken from Settings.</p>
+    <div id="compareSells" class="table-scroll"></div>
+  </section>
+
+  <section id="panel-rules" role="tabpanel" aria-labelledby="tab-rules" class="panel rules" hidden></section>
+</main>
+
+<div id="scrim" class="scrim" hidden></div>
+<aside id="drawer" class="drawer" aria-label="Settings" aria-hidden="true">
+  <div class="drawer-head"><h2>Settings</h2><button id="btnCloseDrawer" class="btn icon" type="button" aria-label="Close settings">✕</button></div>
+  <form id="settingsForm" class="drawer-body" autocomplete="off"></form>
+  <div class="drawer-foot">
+    <button id="btnReset" class="btn ghost" type="button">Reset to defaults</button>
+    <button id="btnApply" class="btn primary" type="button">Run backtest</button>
+  </div>
+</aside>
+
+<dialog id="dlg"><div class="dlg-body"><h2 id="dlgTitle"></h2><div id="dlgContent"></div><button id="dlgClose" class="btn ghost" type="button">Close</button></div></dialog>
+
+<script src="{{ url_for('static', filename='vendor/lightweight-charts.js') }}"></script>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
