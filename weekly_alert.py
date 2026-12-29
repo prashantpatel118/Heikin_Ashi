@@ -14,6 +14,7 @@ If the last complete weekly candle is more than 3 days old, nothing is sent (set
 Needs only: requests, pandas, numpy, yfinance  (no Flask, no Postgres).  Secrets: BOT_TOKEN, CHAT_ID.
 Files: my_stocks.txt (one symbol per line); optional holdings.txt: "SYMBOL" or "SYMBOL,buy_price" per line.
 """
+import csv
 import datetime as dt
 import os
 import sys
@@ -25,7 +26,6 @@ import yfinance as yf
 
 from ema_backtester.config import DEFAULTS as BT
 from ema_backtester.costs import round_down_tick
-from ema_backtester.data import COLS, clean, drop_incomplete, load_symbol_map
 from ema_backtester.signals import SIGNAL_DEFAULTS, latest_signals
 from ema_backtester.timeframe import resample_bars
 
@@ -41,10 +41,7 @@ STOP_PCT = BT["stop_pct"] if BT["stop_type"] == "pct" else None
 FRESH_DAYS = 3
 STALE_SYMBOL_DAYS = 10
 IST = ZoneInfo("Asia/Kolkata")
-
-
-def today_ist():
-    return dt.datetime.now(IST).date()
+COLS = ["open", "high", "low", "close", "adj_close", "volume"]
 
 
 def now_ist():
@@ -113,8 +110,35 @@ def read_holdings(path="holdings.txt"):
     return out
 
 
+def load_symbol_map(path="symbol_map.csv"):
+    mapping = {}
+    if path and os.path.exists(path):
+        with open(path, newline="") as f:
+            for row in csv.reader(f):
+                if len(row) >= 2 and row[0].strip() and not row[0].startswith("#"):
+                    mapping[row[0].strip().upper()] = row[1].strip()
+    return mapping
+
+
+def clean(df):
+    df = df.copy()
+    df = df[~df.index.duplicated(keep="last")].sort_index()
+    df = df.dropna(subset=["open", "high", "low", "close", "adj_close"])
+    df = df[(df[["open", "high", "low", "close", "adj_close"]] > 0).all(axis=1)]
+    df = df[df["high"] >= df["low"]]
+    df["volume"] = df["volume"].fillna(0)
+    return df
+
+
+def drop_incomplete(df, now=None):
+    now = now or now_ist()
+    if len(df) and df.index[-1].date() == now.date() and now.weekday() < 5 \
+            and now.time() < dt.time(15, 45):
+        return df.iloc[:-1]
+    return df
+
+
 def fetch_adjusted_daily(yahoo, start, now):
-    """Same fetch/clean/incomplete-bar/adjustment path as data.py."""
     raw = yf.Ticker(yahoo).history(start=start, interval="1d", auto_adjust=False, actions=False)
     if raw is None or raw.empty:
         return None
