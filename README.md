@@ -113,7 +113,7 @@ All rates live in `ema_backtester/costs.py`.
 ```bash
 pip install -r requirements-dev.txt
 export TEST_DATABASE_URL=postgresql://postgres@localhost:5432/ema_test   # a throwaway database: tables are dropped!
-pytest -q                           # 140 tests; DB tests are skipped if Postgres is unreachable
+pytest -q                           # 162 tests; DB tests are skipped if Postgres is unreachable
 python scripts/hand_check.py        # one trade with every number, for checking by hand
 ```
 Optional UI smoke test (needs Node and `npm i jsdom`, with the app running on a *demo* database):
@@ -136,10 +136,22 @@ on **weekly** candles, and runs once a week after Friday's candle is complete.
    secrets stay as they are.
 3. Test it once with Actions > weekly-signals > Run workflow (the manual run sends even if the candle is a few days old).
 
-What it sends: **BUY** (the week closed above the 20 EMA on a green candle; buy at Monday's open), **SELL** (the profit-aware
-rule: 3 reds and at a loss, or 5 reds, or a close 5% below the EMA), **CHECK your buy price** (3 or 4 reds when it can't tell
-if you are in profit), **HOLD** (in profit, still waiting) and, only if a stop is configured, **STOP-LOSS touched**. Put your
-holdings in `holdings.txt` as `SYMBOL,buy_price` (one per line) so it can tell profit from loss; a bare `SYMBOL` works too.
+What it sends: **BUY** for every stock in `my_stocks.txt` (the week closed above the 20 EMA on a green candle; buy at Monday's
+open), and, **only for the stocks you list in `holdings.txt`**, **SELL** (the profit-aware rule: 3 reds and at a loss, or 5 reds, or
+a close 5% below the EMA), **CHECK your buy price** (3 or 4 reds when it can't tell if you are in profit), **HOLD** (in profit, still
+waiting) and, only if a stop is configured, **STOP-LOSS touched**. With no `holdings.txt` (or an empty one) there are no sell
+alerts at all, and the message says so.
+
+`holdings.txt`: one stock per line, `SYMBOL,buy_price` (see `holdings.example.txt`). You may type the company name instead of the
+symbol (`Aadhar Housing Finance,450`). A stock in `holdings.txt` is checked for SELL even if it is not in `my_stocks.txt`.
+
+**Company names:** the alert shows "Aadhar Housing Finance", not "AADHARHFC". Names come from `company_names.csv` (optional, one
+`SYMBOL,Company name` per line), then from NSE's public equity list, then, for stocks that appear in the message only, from
+Yahoo. A stock with no name found is shown by its symbol. To build `company_names.csv` for every NSE stock on your own computer:
+`python scripts/make_company_names.py` (or save NSE's EQUITY_L.csv from your browser and add `--from-file EQUITY_L.csv`), then
+commit the file. Set `SHOW_SYMBOL = True` in `weekly_alert.py` to show "Name (SYMBOL)".
+
+A week whose Friday is a market holiday (last trading day Thursday) counts as complete from Saturday, so its signals are sent.
 If the last complete weekly candle is more than 3 days old (for example a midweek run), nothing is sent.
 
 The alert switches the backtester's settings to weekly bars with no stop-loss (a 2.5% stop only suits daily bars). To get the

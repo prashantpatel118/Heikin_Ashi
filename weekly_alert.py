@@ -4,26 +4,29 @@ Run it on Saturday morning, after Friday's weekly candle is complete (github_wor
 Rules (the backtester's defaults, on weekly Heikin Ashi candles):
   BUY   the week's close finishes above the 20 EMA (last week's close was at or below it) on a GREEN candle.
         You buy at the next week's open (Monday). No stop-loss by default on weekly bars.
-  SELL  profit-aware (ONLY for stocks in holdings.txt): after 3 red candles in a row, sell if the trade is at a
-        loss (close at or below your buy price); if it is in profit keep holding until 5 red candles in a row OR
-        a close more than 5% below the 20 EMA, whichever comes first.
+  SELL  ONLY for the stocks you list in holdings.txt (no holdings.txt = no sell alerts). Profit-aware: after 3 red
+        candles in a row, sell if the trade is at a loss (close at or below your buy price); if it is in profit keep
+        holding until 5 red candles in a row OR a close more than 5% below the 20 EMA, whichever comes first. The buy
+        price comes from holdings.txt; without one the alert tells you what to check. You sell at the next week's open.
   STOP  only if you set a stop below (WEEKLY["stop_type"] = "pct"): for stocks you hold, the week's low touched it.
 
 If the last complete weekly candle is more than 3 days old, nothing is sent (set FORCE=1 to send anyway, for a manual test).
 
 Needs only: requests, pandas, numpy, yfinance  (no Flask, no Postgres).  Secrets: BOT_TOKEN, CHAT_ID.
-Files: my_stocks.txt (one symbol per line); optional holdings.txt: "SYMBOL" or "SYMBOL,buy_price" per line.
+Files: my_stocks.txt (the stocks to scan for BUY signals, one symbol per line);
+       holdings.txt (the stocks you hold): "SYMBOL" or "SYMBOL,buy_price" per line. You can also type the company name,
+       e.g. "Aadhar Housing Finance,450". Stocks in holdings.txt are checked for SELL even if they are not in my_stocks.txt;
+       company_names.csv (optional): "SYMBOL,Company name" lines. Names missing there are looked up from NSE's public list.
 """
-import csv
 import datetime as dt
 import os
 import sys
 from zoneinfo import ZoneInfo
 
-import pandas as pd
 import requests
 import yfinance as yf
 
+from ema_backtester import names as nm
 from ema_backtester.config import DEFAULTS as BT
 from ema_backtester.costs import round_down_tick
 from ema_backtester.signals import SIGNAL_DEFAULTS, latest_signals
@@ -36,16 +39,16 @@ CHAT_ID = os.environ.get("CHAT_ID", "")
 WEEKLY = {"timeframe": "weekly", "warmup": 40, "stop_type": "none"}
 BT = {**BT, **WEEKLY}
 TIMEFRAME = "weekly"
-PARAMS = {k: BT[k] for k in SIGNAL_DEFAULTS}
-STOP_PCT = BT["stop_pct"] if BT["stop_type"] == "pct" else None
-FRESH_DAYS = 3
-STALE_SYMBOL_DAYS = 10
-IST = ZoneInfo("Asia/Kolkata")
-COLS = ["open", "high", "low", "close", "adj_close", "volume"]
+PARAMS = {k: BT[k] for k in SIGNAL_DEFAULTS}        # same values the backtester uses
+STOP_PCT = BT["stop_pct"] if BT["stop_type"] == "pct" else None   # None = no stop
+FRESH_DAYS = 3                                      # how old the last complete weekly candle may be (calendar days)
+NAMES_FILE = "company_names.csv"                    # optional "SYMBOL,Company name" lines; NSE's list fills any gaps
+SHOW_SYMBOL = False                                 # True shows "Company name (SYMBOL)"
+MAX_YAHOO_LOOKUPS = 80                              # names still missing are asked from Yahoo, but only for stocks in the message
 
 
-def now_ist():
-    return dt.datetime.now(IST)
+def today_ist():
+    return dt.datetime.now(ZoneInfo("Asia/Kolkata")).date()
 
 
 def tg(text):
@@ -53,11 +56,8 @@ def tg(text):
     for ln in text.split("\n") + [None]:
         if ln is None or len(chunk) + len(ln) + 1 > 3800:
             if chunk.strip():
-                requests.post(
-                    f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-                    data={"chat_id": CHAT_ID, "text": chunk},
-                    timeout=30,
-                )
+                requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+                              data={"chat_id": CHAT_ID, "text": chunk}, timeout=30)
             chunk = ""
         if ln is not None:
             chunk += ln + "\n"
@@ -92,7 +92,7 @@ def sell_advice(r, entry):
 def read_list(path):
     if not os.path.exists(path):
         return []
-    return [line.split("#")[0].strip().upper() for line in open(path) if line.split("#")[0].strip()]
+    return [l.split("#")[0].strip().upper() for l in open(path) if l.split("#")[0].strip()]
 
 
 def read_holdings(path="holdings.txt"):
@@ -110,186 +110,111 @@ def read_holdings(path="holdings.txt"):
     return out
 
 
-def load_symbol_map(path="symbol_map.csv"):
-    mapping = {}
-    if path and os.path.exists(path):
-        with open(path, newline="") as f:
-            for row in csv.reader(f):
-                if len(row) >= 2 and row[0].strip() and not row[0].startswith("#"):
-                    mapping[row[0].strip().upper()] = row[1].strip()
-    return mapping
-
-
-def clean(df):
-    df = df.copy()
-    df = df[~df.index.duplicated(keep="last")].sort_index()
-    df = df.dropna(subset=["open", "high", "low", "close", "adj_close"])
-    df = df[(df[["open", "high", "low", "close", "adj_close"]] > 0).all(axis=1)]
-    df = df[df["high"] >= df["low"]]
-    df["volume"] = df["volume"].fillna(0)
-    return df
-
-
-def drop_incomplete(df, now=None):
-    now = now or now_ist()
-    if len(df) and df.index[-1].date() == now.date() and now.weekday() < 5 \
-            and now.time() < dt.time(15, 45):
-        return df.iloc[:-1]
-    return df
-
-
-def fetch_adjusted_daily(yahoo, start, now):
-    raw = yf.Ticker(yahoo).history(start=start, interval="1d", auto_adjust=False, actions=False)
-    if raw is None or raw.empty:
-        return None
-    df = raw.rename(
-        columns={
-            "Open": "open",
-            "High": "high",
-            "Low": "low",
-            "Close": "close",
-            "Adj Close": "adj_close",
-            "Volume": "volume",
-        }
-    )
-    idx = pd.to_datetime(df.index)
-    if getattr(idx, "tz", None) is not None:
-        idx = idx.tz_localize(None)
-    df.index = idx.normalize()
-    df = drop_incomplete(clean(df[COLS]), now=now)
-    if df.empty:
-        return None
-    factor = df["adj_close"] / df["close"]
-    adj = pd.DataFrame(
-        {
-            "Open": df["open"] * factor,
-            "High": df["high"] * factor,
-            "Low": df["low"] * factor,
-            "Close": df["adj_close"],
-            "Volume": df["volume"],
-        },
-        index=df.index,
-    )
-    return adj.astype(float)
-
-
 def main():
-    now = now_ist()
-    symbols = read_list("my_stocks.txt")
-    holdings = read_holdings()
-    symbol_map = load_symbol_map("symbol_map.csv")
-    all_symbols = list(dict.fromkeys(symbols + list(holdings.keys())))
-    start = (now.date() - dt.timedelta(days=3 * 365)).isoformat()
+    watch = read_list("my_stocks.txt")
+    raw_holdings = read_holdings()
+    # names first: they are also needed to understand holdings typed as company names
+    known = set(watch)
+    unknown_keys = [k for k in raw_holdings if k not in known]
+    names = nm.get_names(watch + list(raw_holdings), NAMES_FILE, need_all=bool(unknown_keys))
+    holdings, unrecognised = {}, set()
+    for key, price in raw_holdings.items():
+        sym, found = nm.resolve(key, names, known)
+        holdings[sym] = price
+        if not found:
+            unrecognised.add(sym)
+    symbols = list(dict.fromkeys(watch + list(holdings)))          # watchlist for BUY, holdings for SELL
+    tickers = [s + ".NS" for s in symbols]
 
-    frames = {}
-    missing = []
-    for sym in all_symbols:
-        yahoo = symbol_map.get(sym, f"{sym}.NS")
-        try:
-            adj = fetch_adjusted_daily(yahoo, start, now)
-        except Exception:
-            adj = None
-        if adj is None or adj.empty:
-            missing.append(sym)
-        else:
-            frames[sym] = adj
+    lookups = []
 
-    buys, sells, checks, waits, stops, red_cross, bar_dates = [], [], [], [], [], [], {}
-    for sym in symbols:
-        adj = frames.get(sym)
-        if adj is None:
-            continue
-        try:
-            r = latest_signals(resample_bars(adj, TIMEFRAME), PARAMS)
-        except Exception:
-            r = None
-        if r is None:
-            missing.append(sym)
-            continue
-        bar_dates[sym] = r["date"]
-        base = f"{sym}  Close {r['close']:.2f}  EMA{PARAMS['ema_len']} {r['ema']:.2f} ({r['pct']:+.1f}%)"
-        if r["crossed_up"]:
-            note = ""
-            if STOP_PCT:
-                ref = round_down_tick(r["close"] * (1 - STOP_PCT / 100))
-                note = f"  | stop about {ref:.2f} ({STOP_PCT:g}% below your fill)"
-            buys.append((r["pct"], f"{base}  Vol {r['vratio']:.1f}x{note}"))
-        elif r["cross_any"] and PARAMS["require_green"] and not r["green"]:
-            red_cross.append(sym)
+    def label(sym):
+        if sym not in names and len(lookups) < MAX_YAHOO_LOOKUPS:       # asked only when a stock actually appears in the message
+            lookups.append(sym)
+            found = nm.yahoo_name(sym)
+            if found:
+                names[sym] = found
+        name = names.get(sym, sym)
+        return f"{name} ({sym})" if SHOW_SYMBOL and name != sym else name
 
-    for sym, entry in holdings.items():
-        adj = frames.get(sym)
-        if adj is None:
-            if sym not in missing:
-                missing.append(sym)
-            continue
+    def fmt(sym, r):
+        return f"{label(sym)}  Close {r['close']:.2f}  EMA{PARAMS['ema_len']} {r['ema']:.2f} ({r['pct']:+.1f}%)"
+
+    try:
+        data = yf.download(tickers, period="3y", interval="1d", group_by="ticker",
+                           auto_adjust=True, progress=False, threads=True)
+    except Exception as e:
+        tg(f"Weekly alert failed: {e}")
+        sys.exit(1)
+
+    buys, sells, checks, waits, stops, red_cross, missing, dates = [], [], [], [], [], [], [], []
+    for s, t in zip(symbols, tickers):
         try:
-            r = latest_signals(resample_bars(adj, TIMEFRAME), PARAMS)
+            r = latest_signals(resample_bars(data[t].dropna(subset=["Close"]), TIMEFRAME, as_of=today_ist()), PARAMS)
         except Exception:
             r = None
         if r is None:
-            if sym not in missing:
-                missing.append(sym)
+            missing.append(s)
             continue
-        bar_dates[sym] = r["date"]
-        base = f"{sym}  Close {r['close']:.2f}  EMA{PARAMS['ema_len']} {r['ema']:.2f} ({r['pct']:+.1f}%)"
-        advice = sell_advice(r, entry)
-        if advice:
-            level, why = advice
-            {"SELL": sells, "CHECK": checks, "WAIT": waits}[level].append((r["pct"], f"{base}  ({why})"))
-        if STOP_PCT and entry:
-            stop = round_down_tick(entry * (1 - STOP_PCT / 100))
-            if r["low"] <= stop:
-                stops.append((sym, entry, stop, r["low"], r["close"]))
+        dates.append(r["date"])
+        if s in watch:                                              # BUY signals: the whole watchlist
+            if r["crossed_up"]:
+                note = ""
+                if STOP_PCT:
+                    ref = round_down_tick(r["close"] * (1 - STOP_PCT / 100))
+                    note = f"  | stop about {ref:.2f} ({STOP_PCT:g}% below your fill)"
+                held = "  [you already hold this]" if s in holdings else ""
+                buys.append((r["pct"], f"{fmt(s, r)}  Vol {r['vratio']:.1f}x{note}{held}"))
+            elif r["cross_any"] and PARAMS["require_green"] and not r["green"]:
+                red_cross.append(label(s))
+        if s in holdings:                                           # SELL signals: only stocks you hold
+            entry = holdings[s]
+            advice = sell_advice(r, entry)
+            if advice:
+                level, why = advice
+                {"SELL": sells, "CHECK": checks, "WAIT": waits}[level].append((r["pct"], f"{fmt(s, r)}  ({why})"))
+            if STOP_PCT and entry:
+                stop = round_down_tick(entry * (1 - STOP_PCT / 100))
+                if r["low"] <= stop:
+                    stops.append((label(s), entry, stop, r["low"], r["close"]))
 
-    if not bar_dates:
+    if not dates:
         tg("Weekly alert: no data for any stock.")
         return
-
-    last_bar = max(bar_dates.values())
-    age = (now.date() - last_bar.date()).days
+    last_bar = max(dates)
+    age = (today_ist() - last_bar.date()).days
     if age > FRESH_DAYS and not os.environ.get("FORCE"):
         print(f"Last complete weekly candle ended {last_bar:%d-%b-%Y} ({age} days ago): nothing new, no message sent.")
         return
 
-    stale = [
-        f"{sym} ({d:%d-%b})"
-        for sym, d in sorted(bar_dates.items())
-        if (last_bar.date() - d.date()).days > STALE_SYMBOL_DAYS
-    ]
-
     kind = "Heikin Ashi" if PARAMS["candle"] == "HA" else "regular"
-    msg = (
-        f"Weekly signals v1 - {kind} candles, {PARAMS['ema_len']} EMA\n"
-        f"Week ending: {last_bar:%a %d-%b-%Y} (run {now:%d-%b %H:%M} IST)\n"
-    )
+    msg = f"Weekly signals v2 - {kind} candles, {PARAMS['ema_len']} EMA\nWeek ending: {last_bar:%a %d-%b-%Y}\n"
     green_txt = " on a green candle" if PARAMS["require_green"] else ""
     msg += f"\n=== BUY: week closed above the {PARAMS['ema_len']} EMA{green_txt} ({len(buys)}) ===\n"
     msg += "Buy at the next week's open (Monday).\n" if buys else ""
-    msg += "\n".join(text for _, text in sorted(buys, reverse=True)) if buys else "none"
-
-    msg += f"\n\n=== HOLDINGS SELL ({len(sells)}) ===\n"
-    if not holdings:
-        msg += "holdings.txt is empty"
+    msg += "\n".join(t for _, t in sorted(buys, reverse=True)) if buys else "none"
+    if holdings:
+        msg += f"\n\n=== SELL: stocks you hold ({len(sells)}) ===\n"
+        msg += "\n".join(t for _, t in sorted(sells)) if sells else "none"
+        if checks:
+            msg += f"\n\n=== CHECK your buy price ({len(checks)}) ===\n" + "\n".join(t for _, t in sorted(checks))
+        if waits:
+            msg += f"\n\n=== HOLD: in profit, waiting ({len(waits)}) ===\n" + "\n".join(t for _, t in sorted(waits))
     else:
-        msg += "\n".join(text for _, text in sorted(sells)) if sells else "none"
-
-    if checks:
-        msg += f"\n\n=== HOLDINGS CHECK buy price ({len(checks)}) ===\n" + "\n".join(text for _, text in sorted(checks))
-    if waits:
-        msg += f"\n\n=== HOLDINGS HOLD: in profit, waiting ({len(waits)}) ===\n" + "\n".join(text for _, text in sorted(waits))
+        msg += "\n\nSell alerts are off: holdings.txt is missing or empty. Add the stocks you hold (SYMBOL,buy_price per line) to get SELL alerts."
     if stops:
-        msg += f"\n\n=== HOLDINGS STOP-LOSS touched this week ({len(stops)}) ===\n"
-        msg += "\n".join(
-            f"{sym}  entry {e:.2f}  stop {st:.2f}  week low {lo:.2f}  close {c:.2f}"
-            for sym, e, st, lo, c in stops
-        )
+        msg += f"\n\n=== STOP-LOSS touched this week ({len(stops)}) ===\n"
+        msg += "\n".join(f"{n}  entry {e:.2f}  stop {st:.2f}  week low {lo:.2f}  close {c:.2f}"
+                         for n, e, st, lo, c in stops)
     if red_cross:
-        msg += f"\n\nCrossed above the EMA on a red candle, skipped: {', '.join(sorted(set(red_cross)))}"
-    if stale:
-        msg += f"\n\nLagging symbols (>{STALE_SYMBOL_DAYS}d behind): {', '.join(stale)}"
-    if missing:
-        msg += f"\n\nNo data for: {', '.join(sorted(set(missing)))}"
+        msg += f"\n\nCrossed above the EMA on a red candle, skipped: {', '.join(red_cross)}"
+    bad_holdings = [label(x) for x in missing if x in holdings]
+    if bad_holdings:
+        msg += f"\n\nholdings.txt: no price data for {', '.join(bad_holdings)}" + \
+               (f" (not recognised: {', '.join(sorted(unrecognised & set(missing)))}; use the NSE symbol or the exact company name)" if unrecognised & set(missing) else "")
+    other_missing = [x for x in missing if x not in holdings]            # plain symbols: no name look-ups for stocks without data
+    if other_missing:
+        msg += f"\n\nNo data for: {', '.join(other_missing)}"
     tg(msg)
 
 

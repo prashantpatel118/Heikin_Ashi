@@ -1,3 +1,0 @@
-# SYMBOL,entry_price (entry_price optional if you only want sell signals)
-RELIANCE,2850.00
-HDFCBANK,950.00

@@ -84,3 +84,23 @@ def test_run_universe_weekly_counts_short_symbols():
     p = P(timeframe="weekly", warmup=40)
     out = engine.run_universe({"LONG": long_df, "SHORT": short_df}, p)
     assert out["tested"] == ["LONG"] and out["short"][0][0] == "SHORT" and out["need"] == 50
+
+
+def test_week_with_a_friday_holiday_is_complete_once_the_week_is_over():
+    # Mon 21 - Thu 24 Dec 2026 traded, Fri 25 Dec was a holiday: the data ends on Thursday.
+    rows = [(10, 11, 9, 10, 1)] * 5 + [(10, 11, 9, 10, 1)] * 4                     # week 1 full, week 2 Mon-Thu
+    df = frame(rows, "2026-12-14")
+    assert df.index[-1] == pd.Timestamp("2026-12-24")
+    assert len(resample_bars(df, "weekly")) == 1                                   # backtests: conservative, still dropped
+    assert len(resample_bars(df, "weekly", as_of="2026-12-24")) == 1               # Thursday: the week is not over
+    assert len(resample_bars(df, "weekly", as_of="2026-12-25")) == 1               # Friday: not over until it ends
+    w = resample_bars(df, "weekly", as_of="2026-12-26")                           # Saturday: over
+    assert len(w) == 2 and w.index[-1] == pd.Timestamp("2026-12-24") and w["OpenDate"].iloc[-1] == pd.Timestamp("2026-12-21")
+
+
+def test_month_is_complete_after_it_ends_even_if_the_last_days_are_missing():
+    idx = pd.bdate_range("2026-11-02", "2026-11-26")                               # data stops before month end
+    df = pd.DataFrame({"Open": 1.0, "High": 2.0, "Low": 0.5, "Close": 1.5, "Volume": 10.0}, index=idx)
+    assert len(resample_bars(df, "monthly")) == 0
+    assert len(resample_bars(df, "monthly", as_of="2026-11-30")) == 0              # still the last day of November
+    assert len(resample_bars(df, "monthly", as_of="2026-12-01")) == 1

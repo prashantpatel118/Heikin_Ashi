@@ -1,0 +1,6 @@
+# The stocks you hold, one per line: SYMBOL,your buy price   (you may type the company name instead of the symbol).
+# Lines starting with # are ignored. Rename this file to holdings.txt.
+# SELL, CHECK and HOLD alerts are sent ONLY for the stocks listed here.
+AADHARHFC,450
+Kalyan Jewellers India,520.50
+POLYCAB
